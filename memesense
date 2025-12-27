@@ -1,0 +1,2098 @@
+-- =================================================================================================
+-- MemeSense (Rayfield) - Versión final (sin "Trigger Delay" ni "Prefer Aim Part" en Legitbot)
+-- - Safe binds: evitamos CreateKeybind de Rayfield (captura propia con UserInputService)
+-- - Evita pasar tablas a propiedades Text de UI (usamos TextLabel propios para mostrar binds)
+-- - Incluye: ESP, Aimbot, Prediction, Triggerbot, Hitbox Expander, Movement, Fly, Noclip,
+--   FOV changer, Anti-AFK, Color pickers (hex GUI), Config save/load y Advanced Config Manager.
+-- - Añadido: Selector de modo de aimbot ("Camera" = Camera.CFrame Lerp, "Mouse" = mousemoverel)
+-- - Ajuste: modos exclusivos (Camera o Mouse únicamente)
+-- =================================================================================================
+
+-- Cargar Rayfield (reemplaza la URL si usas otra fuente)
+local Rayfield = loadstring(game:HttpGet('https://sirius.menu/rayfield'))()
+
+-- Services
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local Camera = workspace.CurrentCamera
+local Workspace = game:GetService("Workspace")
+local HttpService = game:GetService("HttpService")
+local StarterGui = game:GetService("StarterGui")
+local task = task
+
+local LocalPlayer = Players.LocalPlayer
+local Mouse = LocalPlayer:GetMouse()
+
+-- =================================================================================================
+-- V A R I A B L E S  (Defaults)
+-- =================================================================================================
+
+-- ESP
+local ESP_ENABLED = false
+local BOX_ESP_ENABLED = false
+local TRACER_ESP_ENABLED = false
+local NAME_ESP_ENABLED = false
+local HEALTH_ESP_ENABLED = false
+local DISTANCE_ESP_ENABLED = false
+local SKELETON_ESP_ENABLED = false
+
+-- AIMBOT
+local AIM_ENABLED = false
+local FOV_VISIBLE = true
+local FOV_RADIUS = 120
+local MAX_DISTANCE = 500
+local AIM_PART = "UpperTorso"
+local WALL_CHECK_ENABLED = true
+local AIM_SMOOTH = 5 -- 1 (rápido) -> 50 (lento)
+-- AIM_HOLD puede ser { type="Keyboard", key=Enum.KeyCode.X } o { type="Mouse", input=Enum.UserInputType.MouseButton1 }
+local AIM_HOLD = { type = "Keyboard", key = Enum.KeyCode.LeftShift }
+-- AIM_TOGGLE_KEY puede ser Enum.KeyCode EnumItem o tabla {type="Mouse", input=...}
+local AIM_TOGGLE_KEY = Enum.KeyCode.T
+local AIM_TOGGLE_STATE = false
+
+-- Nuevo: modo de aimbot: "Camera" (usar Camera.CFrame lerp) o "Mouse" (usar mousemoverel)
+local AIM_MODE = "Camera" -- "Camera" o "Mouse"
+
+-- PREDICTION
+local PREDICTION_ENABLED = false
+local PROJECTILE_SPEED = 300
+local MAX_PREDICTION_TIME = 2.0
+local targetPhysicsState = {}
+
+-- TRIGGERBOT
+local TRIGGERBOT_ENABLED = false
+local TRIGGERBOT_DELAY = 0.05
+
+-- COLORS
+local BOX_COLOR = Color3.fromRGB(255, 0, 0)
+local TRACER_COLOR = Color3.fromRGB(255, 0, 0)
+local VISIBLE_COLOR = Color3.fromRGB(0, 255, 0)
+
+-- TEAM CHECK
+local TEAM_CHECK_ENABLED = true
+
+-- HITBOX EXPANDER
+local HITBOX_EXPANDER_ENABLED = false
+local HITBOX_EXPANDER_AMOUNT = 0.5
+local MIN_EXPAND = 0
+local MAX_EXPAND = 2
+local EXPAND_STEP = 0.05
+
+-- MOVEMENT
+local SPEED_ENABLED = false
+local JUMP_ENABLED = false
+local BHOP_ENABLED = false
+local INFINITE_JUMP_ENABLED = false
+local SPEED_VALUE = 32
+local JUMP_VALUE = 60
+local MIN_SPEED = 16
+local MAX_SPEED = 200
+local MIN_JUMP = 16
+local MAX_JUMP = 200
+local ORIGINAL_WALK_SPEED = 16
+
+-- FLY / NOCLIP
+local NOCLIP_ENABLED = false
+local FLY_ENABLED = false
+local FLY_SPEED = 100
+local originalCanCollide = {}
+local originalPlatformStand = {}
+local lastFlyTick = tick()
+
+local IS_SPACE_PRESSED = false
+
+-- captureState (para keybind capture)
+local captureState = { capturing = false, mode = nil, conn = nil }
+
+-- Drawing & ESP storage
+local drawings = {}
+local originalSizes = {}
+
+-- SKELETON bones
+local SKELETON_BONES = {
+    {"Head", "UpperTorso"},
+    {"UpperTorso", "LowerTorso"},
+    {"UpperTorso", "LeftUpperArm"},
+    {"LeftUpperArm", "LeftLowerArm"},
+    {"LeftLowerArm", "LeftHand"},
+    {"UpperTorso", "RightUpperArm"},
+    {"RightUpperArm", "RightLowerArm"},
+    {"RightLowerArm", "RightHand"},
+    {"LowerTorso", "LeftUpperLeg"},
+    {"LeftUpperLeg", "LeftLowerLeg"},
+    {"LeftLowerLeg", "LeftFoot"},
+    {"LowerTorso", "RightUpperLeg"},
+    {"RightUpperLeg", "RightLowerLeg"},
+    {"RightLowerLeg", "RightFoot"},
+}
+
+-- FOV changer & anti-afk
+local FOV_CHANGER_ENABLED = false
+local ORIGINAL_FOV = Camera and Camera.FieldOfView or 70
+local FOV_CHANGER_VALUE = ORIGINAL_FOV
+local ANTI_AFK_ENABLED = false
+local ANTI_AFK_INTERVAL = 10
+local lastAntiAFK = 0
+
+-- Active list / watermark - overlay simple
+local ACTIVE_LIST_ENABLED = false
+
+-- Screen helpers & drawing circle
+local function getScreenCenter()
+    return Vector2.new(Camera.ViewportSize.X/2, Camera.ViewportSize.Y/2)
+end
+local screenCenter = getScreenCenter()
+local bottomCenter = Vector2.new(Camera.ViewportSize.X/2, Camera.ViewportSize.Y)
+local circle = Drawing.new("Circle")
+circle.Radius = FOV_RADIUS
+circle.Color = Color3.fromRGB(0,255,255)
+circle.Thickness = 2
+circle.Filled = false
+circle.NumSides = 100
+circle.Position = screenCenter
+circle.Visible = FOV_VISIBLE
+
+local function createDrawing(kind, color)
+    local d = Drawing.new(kind)
+    d.Visible = false
+    d.Thickness = 1
+    d.Color = color
+    if kind == "Text" then
+        d.Size = 18
+        d.Center = true
+        d.Outline = true
+    end
+    return d
+end
+
+-- =================================================================================================
+-- E S P  M A N A G E M E N T
+-- =================================================================================================
+
+local function addESP(player)
+    if player == LocalPlayer then return end
+    local playerDrawings = {
+        box = createDrawing("Square", BOX_COLOR),
+        tracer = createDrawing("Line", TRACER_COLOR),
+        name = createDrawing("Text", Color3.fromRGB(255,255,255)),
+        health = createDrawing("Text", Color3.fromRGB(255,255,255)),
+        distance = createDrawing("Text", Color3.fromRGB(255,255,255)),
+        skeleton = {}
+    }
+    for _, bonePair in ipairs(SKELETON_BONES) do
+        local line = createDrawing("Line", BOX_COLOR)
+        playerDrawings.skeleton[bonePair[1]..bonePair[2]] = line
+    end
+    drawings[player] = playerDrawings
+    if drawings[player].name then
+        drawings[player].name.Text = player.DisplayName or player.Name
+    end
+    originalSizes[player] = {}
+end
+
+local function restoreHitboxes(player)
+    if originalSizes[player] and player.Character then
+        for partName, originalSize in pairs(originalSizes[player]) do
+            local part = player.Character:FindFirstChild(partName, true)
+            if part and (part.ClassName == "Part" or part.ClassName == "MeshPart") then
+                pcall(function() part.Size = originalSize end)
+            end
+        end
+        originalSizes[player] = nil
+    end
+end
+
+local function applyHitboxExpand(player)
+    if not player.Character or player == LocalPlayer then return end
+    if TEAM_CHECK_ENABLED and LocalPlayer.Team and player.Team and LocalPlayer.Team == player.Team then
+        restoreHitboxes(player)
+        return
+    end
+    local character = player.Character
+    local partsToExpand = { "Head", "UpperTorso", "LowerTorso", "LeftUpperArm", "RightUpperArm", "LeftLowerArm", "RightLowerArm", "LeftHand", "RightHand", "LeftUpperLeg", "RightUpperLeg", "LeftLowerLeg", "RightLowerLeg", "LeftFoot", "RightFoot", "HumanoidRootPart" }
+    local scaleFactor = 1 + HITBOX_EXPANDER_AMOUNT
+    for _, partName in ipairs(partsToExpand) do
+        local part = character:FindFirstChild(partName, true)
+        if part and (part.ClassName == "Part" or part.ClassName == "MeshPart") then
+            if not originalSizes[player] then originalSizes[player] = {} end
+            if not originalSizes[player][partName] then
+                originalSizes[player][partName] = part.Size
+            end
+            local originalSize = originalSizes[player][partName]
+            pcall(function() part.Size = originalSize * scaleFactor end)
+            pcall(function() part.CanCollide = false end)
+        end
+    end
+end
+
+local function applyNoClipToCharacter(char)
+    if not char then return end
+    originalCanCollide[char] = originalCanCollide[char] or {}
+    for _, part in ipairs(char:GetDescendants()) do
+        if part:IsA("BasePart") then
+            if originalCanCollide[char][part] == nil then
+                originalCanCollide[char][part] = part.CanCollide
+            end
+            pcall(function() part.CanCollide = false end)
+        end
+    end
+end
+
+local function restoreNoClipForCharacter(char)
+    if not char then return end
+    local store = originalCanCollide[char]
+    if store then
+        for part, orig in pairs(store) do
+            if part and part.Parent then
+                pcall(function() part.CanCollide = orig end)
+            end
+        end
+        originalCanCollide[char] = nil
+    end
+end
+
+local function enableFlyForCharacter(char)
+    if not char then return end
+    local humanoid = char:FindFirstChildOfClass("Humanoid")
+    if humanoid then
+        originalPlatformStand[char] = humanoid.PlatformStand
+        pcall(function() humanoid.PlatformStand = true end)
+    end
+end
+
+local function disableFlyForCharacter(char)
+    if not char then return end
+    local humanoid = char:FindFirstChildOfClass("Humanoid")
+    if humanoid then
+        local orig = originalPlatformStand[char]
+        if orig ~= nil then
+            pcall(function() humanoid.PlatformStand = orig end)
+            originalPlatformStand[char] = nil
+        else
+            pcall(function() humanoid.PlatformStand = false end)
+        end
+    end
+end
+
+local function removeESP(player)
+    if drawings[player] then
+        for name, obj in pairs(drawings[player]) do
+            if name == "skeleton" then
+                for _, line in pairs(obj) do
+                    pcall(function() line:Remove() end)
+                end
+            else
+                pcall(function() obj:Remove() end)
+            end
+        end
+        drawings[player] = nil
+    end
+    restoreHitboxes(player)
+    targetPhysicsState[player] = nil
+end
+
+Players.PlayerAdded:Connect(addESP)
+Players.PlayerRemoving:Connect(removeESP)
+for _, p in ipairs(Players:GetPlayers()) do addESP(p) end
+
+-- =================================================================================================
+-- Targeting / aimbot helpers
+-- =================================================================================================
+
+local function getTargetPartFromCharacter(char)
+    if not char then return nil end
+    local function findPart(name)
+        local part = char:FindFirstChild(name, true)
+        if part and (part:IsA("Part") or part:IsA("MeshPart") or part:IsA("BasePart")) then
+            return part
+        end
+        return nil
+    end
+    local target = findPart(AIM_PART)
+    if target then return target end
+    target = findPart("UpperTorso")
+    if target then return target end
+    target = findPart("Torso")
+    if target then return target end
+    local head = findPart("Head")
+    if head then return head end
+    local hrp = findPart("HumanoidRootPart")
+    if hrp then return hrp end
+    return nil
+end
+
+local function getClosestTarget()
+    local closest, shortestDist = nil, FOV_RADIUS
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer and plr.Character then
+            if not (TEAM_CHECK_ENABLED and LocalPlayer.Team and plr.Team and LocalPlayer.Team == plr.Team) then
+                local humanoid = plr.Character:FindFirstChildOfClass("Humanoid")
+                if humanoid and humanoid.Health > 0 then
+                    local targetPart = getTargetPartFromCharacter(plr.Character)
+                    if targetPart then
+                        local partPos = targetPart.Position
+                        local screenPos, onScreen = Camera:WorldToViewportPoint(partPos)
+                        if onScreen then
+                            local dist2D = (screenCenter - Vector2.new(screenPos.X, screenPos.Y)).Magnitude
+                            local dist3D = (Camera.CFrame.Position - partPos).Magnitude
+                            if dist2D < shortestDist and dist3D <= MAX_DISTANCE then
+                                if WALL_CHECK_ENABLED then
+                                    local direction = partPos - Camera.CFrame.Position
+                                    local ray = Ray.new(Camera.CFrame.Position, direction)
+                                    local hit = Workspace:FindPartOnRayWithIgnoreList(ray, { LocalPlayer.Character, plr.Character })
+                                    if not (hit ~= nil and not hit:IsDescendantOf(plr.Character)) then
+                                        closest, shortestDist = plr, dist2D
+                                    end
+                                else
+                                    closest, shortestDist = plr, dist2D
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return closest
+end
+
+local function aimLerpAlpha()
+    local MAX_ALPHA = 0.4
+    local MIN_ALPHA = 0.005
+    local MAX_SMOOTH = 50
+    local MIN_SMOOTH = 1
+    local ratio = math.min(1, math.max(0, (AIM_SMOOTH - MIN_SMOOTH) / (MAX_SMOOTH - MIN_SMOOTH)))
+    local scaledRatio = math.pow(ratio, 1/3)
+    local lerpFactor = 1 - scaledRatio
+    local alpha = MIN_ALPHA + lerpFactor * (MAX_ALPHA - MIN_ALPHA)
+    return alpha
+end
+
+local function predictTargetPosition(player, targetPart)
+    if not targetPart or not targetPart.Position then return nil end
+    if not PREDICTION_ENABLED then return targetPart.Position end
+    if not PROJECTILE_SPEED or PROJECTILE_SPEED <= 0 then
+        return targetPart.Position
+    end
+    local hrp = targetPart
+    local pos = hrp.Position
+    local vel = Vector3.new(0,0,0)
+    local now = tick()
+    if hrp and hrp.IsA and hrp:IsA("BasePart") then
+        vel = hrp.Velocity or Vector3.new(0,0,0)
+    end
+    local state = targetPhysicsState[player]
+    local lastVel = state and state.lastVel or Vector3.new(0,0,0)
+    local lastTime = state and state.lastTime or now
+    local dt = math.max(0.0001, now - lastTime)
+    local acc = (vel - lastVel) / dt
+    local dir = pos - Camera.CFrame.Position
+    local distance = dir.Magnitude
+    local travelTime = distance / PROJECTILE_SPEED
+    travelTime = math.clamp(travelTime, 0, MAX_PREDICTION_TIME)
+    local predicted = pos + vel * travelTime + 0.5 * acc * (travelTime * travelTime)
+    targetPhysicsState[player] = { lastVel = vel, lastTime = now }
+    return predicted
+end
+
+-- =================================================================================================
+-- Helpers for color conversion and color UI
+-- =================================================================================================
+
+local function Color3ToHex(c)
+    if type(c) ~= "userdata" then return "FFFFFF" end
+    local r = math.clamp(math.floor(c.R * 255 + 0.5), 0, 255)
+    local g = math.clamp(math.floor(c.G * 255 + 0.5), 0, 255)
+    local b = math.clamp(math.floor(c.B * 255 + 0.5), 0, 255)
+    return string.format("%02X%02X%02X", r, g, b)
+end
+
+local function HexToColor3(hex)
+    if type(hex) ~= "string" then return nil end
+    hex = hex:gsub("#","")
+    if #hex ~= 6 then return nil end
+    local r = tonumber(hex:sub(1,2), 16)
+    local g = tonumber(hex:sub(3,4), 16)
+    local b = tonumber(hex:sub(5,6), 16)
+    if not (r and g and b) then return nil end
+    return Color3.fromRGB(r, g, b)
+end
+
+local function createColorUI(params)
+    params = params or {}
+    local name = params.Name or "Color"
+    local default = params.Default or Color3.fromRGB(255,255,255)
+    local callback = params.Callback or function() end
+
+    local sg = Instance.new("ScreenGui")
+    sg.Name = "MemeSenseColorPicker"
+    sg.ResetOnSpawn = false
+    sg.IgnoreGuiInset = true
+    sg.DisplayOrder = 100000
+    sg.Parent = LocalPlayer:WaitForChild("PlayerGui")
+
+    local frame = Instance.new("Frame")
+    frame.Size = UDim2.new(0, 360, 0, 120)
+    frame.Position = UDim2.new(0.5, -180, 0.5, -60)
+    frame.BackgroundColor3 = Color3.fromRGB(25,25,25)
+    frame.BorderSizePixel = 0
+    frame.AnchorPoint = Vector2.new(0,0)
+    frame.Parent = sg
+
+    local title = Instance.new("TextLabel")
+    title.Size = UDim2.new(1, -16, 0, 24)
+    title.Position = UDim2.new(0, 8, 0, 8)
+    title.BackgroundTransparency = 1
+    title.Text = name .. " (hex #RRGGBB)"
+    title.TextColor3 = Color3.new(1,1,1)
+    title.Font = Enum.Font.SourceSansBold
+    title.TextSize = 16
+    title.TextXAlignment = Enum.TextXAlignment.Left
+    title.Parent = frame
+
+    local preview = Instance.new("Frame")
+    preview.Size = UDim2.new(0, 48, 0, 48)
+    preview.Position = UDim2.new(0, 8, 0, 36)
+    preview.BackgroundColor3 = default
+    preview.BorderSizePixel = 0
+    preview.Parent = frame
+
+    local tb = Instance.new("TextBox")
+    tb.Size = UDim2.new(0, 240, 0, 36)
+    tb.Position = UDim2.new(0, 64, 0, 36)
+    tb.BackgroundColor3 = Color3.fromRGB(40,40,40)
+    tb.TextColor3 = Color3.new(1,1,1)
+    tb.Text = "#" .. Color3ToHex(default)
+    tb.ClearTextOnFocus = false
+    tb.Font = Enum.Font.SourceSans
+    tb.TextSize = 18
+    tb.Parent = frame
+
+    local okBtn = Instance.new("TextButton")
+    okBtn.Size = UDim2.new(0, 80, 0, 28)
+    okBtn.Position = UDim2.new(1, -88, 1, -36)
+    okBtn.AnchorPoint = Vector2.new(0,0)
+    okBtn.BackgroundColor3 = Color3.fromRGB(60,160,60)
+    okBtn.TextColor3 = Color3.new(1,1,1)
+    okBtn.Text = "OK"
+    okBtn.Font = Enum.Font.SourceSansBold
+    okBtn.TextSize = 16
+    okBtn.Parent = frame
+
+    local cancelBtn = Instance.new("TextButton")
+    cancelBtn.Size = UDim2.new(0, 80, 0, 28)
+    cancelBtn.Position = UDim2.new(1, -176, 1, -36)
+    cancelBtn.BackgroundColor3 = Color3.fromRGB(160,60,60)
+    cancelBtn.TextColor3 = Color3.new(1,1,1)
+    cancelBtn.Text = "Cancel"
+    cancelBtn.Font = Enum.Font.SourceSansBold
+    cancelBtn.TextSize = 16
+    cancelBtn.Parent = frame
+
+    local function closeGui()
+        pcall(function() sg:Destroy() end)
+    end
+
+    local function applyHexText(text)
+        if not text then return end
+        local t = tostring(text):gsub("%s+","")
+        if t:sub(1,1) ~= "#" then t = "#" .. t end
+        local c = HexToColor3(t)
+        if c then
+            preview.BackgroundColor3 = c
+            pcall(function() callback(c) end)
+            return true
+        end
+        return false
+    end
+
+    okBtn.Activated:Connect(function()
+        local ok = applyHexText(tb.Text)
+        if ok then closeGui() else
+            pcall(function() StarterGui:SetCore("SendNotification", {Title = "MemeSense", Text = "Hex inválido", Duration = 2}) end)
+        end
+    end)
+    cancelBtn.Activated:Connect(function() closeGui() end)
+
+    tb.FocusLost:Connect(function(enterPressed)
+        if enterPressed then
+            local ok = applyHexText(tb.Text)
+            if ok then closeGui() else
+                pcall(function() StarterGui:SetCore("SendNotification", {Title = "MemeSense", Text = "Hex inválido", Duration = 2}) end)
+            end
+        end
+    end)
+
+    return {
+        Destroy = closeGui
+    }
+end
+
+-- =================================================================================================
+-- Patch helper: ensure sections have UI creation methods even if Rayfield variant places them on Tab
+-- =================================================================================================
+
+local function ensureSectionAPI(section, tab)
+    if not section or not tab then return end
+    local methods = {
+        "CreateToggle",
+        "CreateSlider",
+        "CreateDropdown",
+        "CreateColorpicker",
+        "CreateButton",
+        "CreateLabel",
+        "CreateTextBox",
+    }
+    for _, name in ipairs(methods) do
+        if type(section[name]) ~= "function" and type(tab[name]) == "function" then
+            section[name] = function(_, ...)
+                return tab[name](tab, ...)
+            end
+        end
+    end
+end
+
+local function patchTabCreateSection(tab)
+    if not tab then return end
+    local orig = tab.CreateSection
+    if type(orig) ~= "function" then return end
+    tab.CreateSection = function(self, ...)
+        local section = orig(self, ...)
+        pcall(function() ensureSectionAPI(section, self) end)
+        return section
+    end
+end
+
+-- =================================================================================================
+-- Helpers para binds: safeDisplayBind, resolveKeyToEnum
+-- =================================================================================================
+local function safeDisplayBind(k)
+    if type(k) == "EnumItem" then
+        return tostring(k):gsub("Enum.KeyCode.", "")
+    elseif type(k) == "string" then
+        return k
+    elseif type(k) == "table" then
+        if k.type == "Mouse" and k.input then
+            if k.input == Enum.UserInputType.MouseButton1 then return "Mouse1"
+            elseif k.input == Enum.UserInputType.MouseButton2 then return "Mouse2"
+            elseif k.input == Enum.UserInputType.MouseButton3 then return "Mouse3"
+            else return "Mouse" end
+        end
+        return tostring(k)
+    else
+        return tostring(k)
+    end
+end
+
+local function resolveKeyToEnum(key)
+    if not key then return nil end
+    if type(key) == "EnumItem" then return key end
+    if type(key) == "table" and key.type == "Mouse" then return nil end
+    if type(key) == "string" then
+        local s = key:gsub("Enum.KeyCode%.",""):gsub("[^%w_]","")
+        if #s > 0 then
+            local ok, enumVal = pcall(function() return Enum.KeyCode[s] end)
+            if ok and enumVal then return enumVal end
+            local lower = s:lower()
+            for _, item in ipairs(Enum.KeyCode:GetEnumItems()) do
+                local itemName = tostring(item):gsub("Enum.KeyCode%.", "")
+                if itemName:lower() == lower then return item end
+            end
+        end
+    end
+    return nil
+end
+
+-- =================================================================================================
+-- Captura de binds: startCapture (actualiza overlay labels)
+-- =================================================================================================
+local overlayLabels = nil
+
+local function createOverlayLabels()
+    local sg = Instance.new("ScreenGui")
+    sg.Name = "MemeSense_BindLabels"
+    sg.ResetOnSpawn = false
+    sg.IgnoreGuiInset = true
+    sg.DisplayOrder = 100000
+    sg.Parent = LocalPlayer:WaitForChild("PlayerGui")
+
+    local container = Instance.new("Frame")
+    container.Size = UDim2.new(0, 220, 0, 48)
+    container.Position = UDim2.new(0, 8, 0, 40)
+    container.BackgroundTransparency = 1
+    container.Parent = sg
+
+    local holdLabelGui = Instance.new("TextLabel")
+    holdLabelGui.Size = UDim2.new(1, 0, 0, 20)
+    holdLabelGui.Position = UDim2.new(0, 0, 0, 0)
+    holdLabelGui.BackgroundTransparency = 0.6
+    holdLabelGui.BackgroundColor3 = Color3.fromRGB(20,20,20)
+    holdLabelGui.TextColor3 = Color3.fromRGB(255,255,255)
+    holdLabelGui.Font = Enum.Font.SourceSans
+    holdLabelGui.TextSize = 14
+    holdLabelGui.TextXAlignment = Enum.TextXAlignment.Left
+    holdLabelGui.BorderSizePixel = 0
+    holdLabelGui.Text = "Hold: " .. safeDisplayBind(AIM_HOLD)
+    holdLabelGui.Parent = container
+
+    local toggleLabelGui = Instance.new("TextLabel")
+    toggleLabelGui.Size = UDim2.new(1, 0, 0, 20)
+    toggleLabelGui.Position = UDim2.new(0, 0, 0, 24)
+    toggleLabelGui.BackgroundTransparency = 0.6
+    toggleLabelGui.BackgroundColor3 = Color3.fromRGB(20,20,20)
+    toggleLabelGui.TextColor3 = Color3.fromRGB(255,255,255)
+    toggleLabelGui.Font = Enum.Font.SourceSans
+    toggleLabelGui.TextSize = 14
+    toggleLabelGui.TextXAlignment = Enum.TextXAlignment.Left
+    toggleLabelGui.BorderSizePixel = 0
+    toggleLabelGui.Text = "Toggle: " .. safeDisplayBind(AIM_TOGGLE_KEY)
+    toggleLabelGui.Parent = container
+
+    return { ScreenGui = sg, HoldLabel = holdLabelGui, ToggleLabel = toggleLabelGui }
+end
+
+overlayLabels = createOverlayLabels()
+
+local function updateHoldLabelText(text)
+    if overlayLabels and overlayLabels.HoldLabel then
+        overlayLabels.HoldLabel.Text = "Hold: " .. tostring(text or "")
+    end
+end
+local function updateToggleLabelText(text)
+    if overlayLabels and overlayLabels.ToggleLabel then
+        overlayLabels.ToggleLabel.Text = "Toggle: " .. tostring(text or "")
+    end
+end
+
+local function startCapture(mode)
+    if captureState.capturing then
+        Rayfield:Notify({ Title = "MemeSense", Content = "Ya capturando bind", Duration = 2 })
+        return
+    end
+    captureState.capturing = true
+    captureState.mode = mode
+    Rayfield:Notify({ Title = "MemeSense", Content = "Presiona la tecla o botón del ratón a bindear...", Duration = 3 })
+
+    captureState.conn = UserInputService.InputBegan:Connect(function(input, gameProcessed)
+        if gameProcessed then return end
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.MouseButton2 or input.UserInputType == Enum.UserInputType.MouseButton3 then
+            local mouseBind = { type = "Mouse", input = input.UserInputType }
+            if mode == "Hold" then
+                AIM_HOLD = mouseBind
+                updateHoldLabelText(safeDisplayBind(mouseBind))
+            else
+                AIM_TOGGLE_KEY = mouseBind
+                updateToggleLabelText(safeDisplayBind(mouseBind))
+            end
+            Rayfield:Notify({ Title = "MemeSense", Content = "Bind guardado: " .. safeDisplayBind(mouseBind), Duration = 2 })
+            captureState.conn:Disconnect()
+            captureState.capturing = false
+            captureState.mode = nil
+            captureState.conn = nil
+            return
+        end
+        if input.UserInputType == Enum.UserInputType.Keyboard then
+            local kc = input.KeyCode
+            if kc and kc ~= Enum.KeyCode.Unknown then
+                local disp = safeDisplayBind(kc)
+                if mode == "Hold" then
+                    AIM_HOLD = { type = "Keyboard", key = kc }
+                    updateHoldLabelText(disp)
+                else
+                    AIM_TOGGLE_KEY = kc
+                    updateToggleLabelText(disp)
+                end
+                Rayfield:Notify({ Title = "MemeSense", Content = "Bind guardado: " .. disp, Duration = 2 })
+                captureState.conn:Disconnect()
+                captureState.capturing = false
+                captureState.mode = nil
+                captureState.conn = nil
+                return
+            end
+        end
+    end)
+end
+
+-- =================================================================================================
+-- Create Window & Tabs (y creamos controles guardando referencias)
+-- =================================================================================================
+
+local uiRefs = {}
+local flagToVar = {}
+
+local function applyUIValue(flag, value)
+    local obj = uiRefs[flag]
+    if not obj then return end
+    pcall(function()
+        if type(obj) == "table" then
+            if obj.Set then obj:Set(value); return end
+            if obj.Update then obj:Update(value); return end
+            if obj.SetValue then obj:SetValue(value); return end
+            if obj.SetOption then obj:SetOption(value); return end
+        end
+        if typeof(obj) == "Instance" and obj:IsA("TextLabel") then
+            obj.Text = tostring(value)
+            return
+        end
+    end)
+end
+
+local function registerControl(flag, varName, obj)
+    if flag and varName and obj then
+        uiRefs[flag] = obj
+        flagToVar[flag] = varName
+    end
+end
+
+local Window = Rayfield:CreateWindow({
+    Name = "MemeSense",
+    LoadingTitle = "MemeSense UI",
+    LoadingSubtitle = "Aimbot + ESP (Rayfield)",
+    ConfigurationSaving = {
+        Enabled = true,
+        FolderName = "MemeSense",
+        FileName = "config",
+    },
+    Keybind = Enum.KeyCode.RightControl,
+})
+
+local legitTab = Window:CreateTab("Legitbot")
+local visualsTab = Window:CreateTab("Visuals")
+local movementTab = Window:CreateTab("Movement")
+local miscTab = Window:CreateTab("Misc")
+local settingsTab = Window:CreateTab("Settings")
+
+patchTabCreateSection(legitTab)
+patchTabCreateSection(visualsTab)
+patchTabCreateSection(movementTab)
+patchTabCreateSection(miscTab)
+patchTabCreateSection(settingsTab)
+
+-- Legitbot Section
+local aimbotSection = legitTab:CreateSection("Aimbot")
+
+local t = aimbotSection:CreateToggle({
+    Name = "Enable Aim",
+    CurrentValue = AIM_ENABLED,
+    Flag = "AimEnabledFlag",
+    Callback = function(value) AIM_ENABLED = value end
+})
+registerControl("AimEnabledFlag", "AIM_ENABLED", t)
+
+local t2 = aimbotSection:CreateToggle({
+    Name = "Team Check (Ignore team)",
+    CurrentValue = TEAM_CHECK_ENABLED,
+    Flag = "TeamCheckFlag",
+    Callback = function(v) TEAM_CHECK_ENABLED = v end
+})
+registerControl("TeamCheckFlag", "TEAM_CHECK_ENABLED", t2)
+
+-- Bind buttons (safe capture)
+aimbotSection:CreateButton({ Name = "Set Aim Hold Bind", Callback = function() startCapture("Hold") end })
+aimbotSection:CreateButton({ Name = "Set Aim Toggle Bind", Callback = function() startCapture("Toggle") end })
+
+local sFOV = aimbotSection:CreateSlider({
+    Name = "FOV Radius",
+    Range = {10, 360},
+    Increment = 1,
+    CurrentValue = FOV_RADIUS,
+    Flag = "FOVRadiusFlag",
+    Callback = function(value) FOV_RADIUS = value; circle.Radius = FOV_RADIUS end
+})
+registerControl("FOVRadiusFlag", "FOV_RADIUS", sFOV)
+
+local sSmooth = aimbotSection:CreateSlider({
+    Name = "Smoothness (1=Fast)",
+    Range = {1, 50},
+    Increment = 1,
+    CurrentValue = AIM_SMOOTH,
+    Flag = "AimSmoothFlag",
+    Callback = function(value) AIM_SMOOTH = value end
+})
+registerControl("AimSmoothFlag", "AIM_SMOOTH", sSmooth)
+
+local wallT = aimbotSection:CreateToggle({
+    Name = "Wall Check (Visible only)",
+    CurrentValue = WALL_CHECK_ENABLED,
+    Flag = "WallCheckFlag",
+    Callback = function(v) WALL_CHECK_ENABLED = v end
+})
+registerControl("WallCheckFlag", "WALL_CHECK_ENABLED", wallT)
+
+local predT = aimbotSection:CreateToggle({
+    Name = "Enable Prediction",
+    CurrentValue = PREDICTION_ENABLED,
+    Flag = "PredictionFlag",
+    Callback = function(v) PREDICTION_ENABLED = v end
+})
+registerControl("PredictionFlag", "PREDICTION_ENABLED", predT)
+
+local sProj = aimbotSection:CreateSlider({
+    Name = "Projectile Speed (stud/s)",
+    Range = {50, 2000},
+    Increment = 10,
+    CurrentValue = PROJECTILE_SPEED,
+    Flag = "ProjectileSpeedFlag",
+    Callback = function(v) PROJECTILE_SPEED = v end
+})
+registerControl("ProjectileSpeedFlag", "PROJECTILE_SPEED", sProj)
+
+local sMaxPred = aimbotSection:CreateSlider({
+    Name = "Max Predict Time (s)",
+    Range = {0.1, 3.0},
+    Increment = 0.05,
+    CurrentValue = MAX_PREDICTION_TIME,
+    Flag = "MaxPredictFlag",
+    Callback = function(v) MAX_PREDICTION_TIME = v end
+})
+registerControl("MaxPredictFlag", "MAX_PREDICTION_TIME", sMaxPred)
+
+-- Triggerbot toggle kept, but Trigger Delay UI removed as requested
+local trigT = aimbotSection:CreateToggle({
+    Name = "Enable Triggerbot (Auto Mouse1 on target)",
+    CurrentValue = TRIGGERBOT_ENABLED,
+    Flag = "TriggerbotFlag",
+    Callback = function(v) TRIGGERBOT_ENABLED = v end
+})
+registerControl("TriggerbotFlag", "TRIGGERBOT_ENABLED", trigT)
+
+-- Reemplaza el dropdown por estos botones para cambiar modo de aim de forma fiable
+local function setAimModeCamera()
+    AIM_MODE = "Camera"
+    pcall(function() applyUIValue("AimModeFlag", AIM_MODE) end)
+    Rayfield:Notify({ Title = "MemeSense", Content = "Aim mode: Camera", Duration = 2 })
+end
+
+local function setAimModeMouse()
+    AIM_MODE = "Mouse"
+    -- Si el bind actual NO es de tipo Mouse, lo cambiamos a Mouse1 para que funcione inmediatamente
+    if type(AIM_HOLD) ~= "table" or AIM_HOLD.type ~= "Mouse" then
+        AIM_HOLD = { type = "Mouse", input = Enum.UserInputType.MouseButton1 }
+        pcall(updateHoldLabelText, safeDisplayBind(AIM_HOLD))
+        Rayfield:Notify({ Title = "MemeSense", Content = "Aim mode: Mouse (Hold por defecto = Mouse1). Usa Set Aim Hold Bind para cambiar.", Duration = 3 })
+    else
+        Rayfield:Notify({ Title = "MemeSense", Content = "Aim mode: Mouse", Duration = 2 })
+    end
+    pcall(function() applyUIValue("AimModeFlag", AIM_MODE) end)
+end
+
+-- Botones (sitúalos en la sección de aimbot)
+aimbotSection:CreateButton({
+    Name = "Use Camera Aim",
+    Callback = function() setAimModeCamera() end
+})
+
+aimbotSection:CreateButton({
+    Name = "Use Mouse Aim",
+    Callback = function() setAimModeMouse() end
+})
+
+-- Note: "Trigger Delay" slider and "Prefer Aim Part" dropdown were intentionally removed from the UI
+-- as requested. Variables TRIGGERBOT_DELAY and AIM_PART remain available internally.
+
+local hitGroupSection = legitTab:CreateSection("Hit groups / Hitbox")
+local hitT = hitGroupSection:CreateToggle({
+    Name = "Enable Hitbox Expander",
+    CurrentValue = HITBOX_EXPANDER_ENABLED,
+    Flag = "HitboxExpanderFlag",
+    Callback = function(v)
+        HITBOX_EXPANDER_ENABLED = v
+        if not v then
+            for _, p in ipairs(Players:GetPlayers()) do restoreHitboxes(p) end
+        end
+    end
+})
+registerControl("HitboxExpanderFlag", "HITBOX_EXPANDER_ENABLED", hitT)
+
+local hitS = hitGroupSection:CreateSlider({
+    Name = "Hitbox Expansion (x)",
+    Range = {MIN_EXPAND, MAX_EXPAND},
+    Increment = EXPAND_STEP,
+    CurrentValue = HITBOX_EXPANDER_AMOUNT,
+    Flag = "HitboxExpandAmountFlag",
+    Callback = function(v) HITBOX_EXPANDER_AMOUNT = v end
+})
+registerControl("HitboxExpandAmountFlag", "HITBOX_EXPANDER_AMOUNT", hitS)
+
+-- Visuals Tab
+local visualsSection = visualsTab:CreateSection("ESP Settings")
+local vESP = visualsSection:CreateToggle({ Name = "Enable ESP", CurrentValue = ESP_ENABLED, Flag = "ESPFlag", Callback = function(v) ESP_ENABLED = v end })
+registerControl("ESPFlag", "ESP_ENABLED", vESP)
+local vFOV = visualsSection:CreateToggle({ Name = "Draw FOV Circle", CurrentValue = FOV_VISIBLE, Flag = "FOVVisibleFlag", Callback = function(v) FOV_VISIBLE = v end })
+registerControl("FOVVisibleFlag", "FOV_VISIBLE", vFOV)
+local vMaxDist = visualsSection:CreateSlider({ Name = "Max ESP Distance", Range = {50, 1000}, Increment = 10, CurrentValue = MAX_DISTANCE, Flag = "MaxDistanceFlag", Callback = function(v) MAX_DISTANCE = v end })
+registerControl("MaxDistanceFlag", "MAX_DISTANCE", vMaxDist)
+local vBox = visualsSection:CreateToggle({ Name = "Player Box", CurrentValue = BOX_ESP_ENABLED, Flag = "BoxESPFlag", Callback = function(v) BOX_ESP_ENABLED = v end })
+registerControl("BoxESPFlag", "BOX_ESP_ENABLED", vBox)
+local vTracer = visualsSection:CreateToggle({ Name = "Player Tracer", CurrentValue = TRACER_ESP_ENABLED, Flag = "TracerESPFlag", Callback = function(v) TRACER_ESP_ENABLED = v end })
+registerControl("TracerESPFlag", "TRACER_ESP_ENABLED", vTracer)
+local vName = visualsSection:CreateToggle({ Name = "Player Name", CurrentValue = NAME_ESP_ENABLED, Flag = "NameESPFlag", Callback = function(v) NAME_ESP_ENABLED = v end })
+registerControl("NameESPFlag", "NAME_ESP_ENABLED", vName)
+local vHealth = visualsSection:CreateToggle({ Name = "Player Health", CurrentValue = HEALTH_ESP_ENABLED, Flag = "HealthESPFlag", Callback = function(v) HEALTH_ESP_ENABLED = v end })
+registerControl("HealthESPFlag", "HEALTH_ESP_ENABLED", vHealth)
+local vSkeleton = visualsSection:CreateToggle({ Name = "Player Skeleton", CurrentValue = SKELETON_ESP_ENABLED, Flag = "SkeletonESPFlag", Callback = function(v) SKELETON_ESP_ENABLED = v end })
+registerControl("SkeletonESPFlag", "SKELETON_ESP_ENABLED", vSkeleton)
+
+visualsSection:CreateButton({ Name = "Pick Box Color", Callback = function() createColorUI({ Name = "Box Color", Default = BOX_COLOR, Callback = function(c) BOX_COLOR = c end }) end })
+visualsSection:CreateButton({ Name = "Pick Tracer Color", Callback = function() createColorUI({ Name = "Tracer Color", Default = TRACER_COLOR, Callback = function(c) TRACER_COLOR = c end }) end })
+visualsSection:CreateButton({ Name = "Pick Visible Color", Callback = function() createColorUI({ Name = "Visible Color", Default = VISIBLE_COLOR, Callback = function(c) VISIBLE_COLOR = c end }) end })
+
+-- Movement Tab
+local moveSection = movementTab:CreateSection("Movement")
+local mSpeedT = moveSection:CreateToggle({ Name = "Enable Speedhack", CurrentValue = SPEED_ENABLED, Flag = "SpeedEnabledFlag", Callback = function(v) SPEED_ENABLED = v end })
+registerControl("SpeedEnabledFlag", "SPEED_ENABLED", mSpeedT)
+local mSpeedS = moveSection:CreateSlider({ Name = "WalkSpeed", Range = {MIN_SPEED, MAX_SPEED}, Increment = 1, CurrentValue = SPEED_VALUE, Flag = "SpeedValueFlag", Callback = function(v) SPEED_VALUE = v end })
+registerControl("SpeedValueFlag", "SPEED_VALUE", mSpeedS)
+local mJumpT = moveSection:CreateToggle({ Name = "Enable JumpHack", CurrentValue = JUMP_ENABLED, Flag = "JumpEnabledFlag", Callback = function(v) JUMP_ENABLED = v end })
+registerControl("JumpEnabledFlag", "JUMP_ENABLED", mJumpT)
+local mJumpS = moveSection:CreateSlider({ Name = "JumpPower", Range = {MIN_JUMP, MAX_JUMP}, Increment = 1, CurrentValue = JUMP_VALUE, Flag = "JumpValueFlag", Callback = function(v) JUMP_VALUE = v end })
+registerControl("JumpValueFlag", "JUMP_VALUE", mJumpS)
+local mBhop = moveSection:CreateToggle({ Name = "Bunny Hop (Hold Space)", CurrentValue = BHOP_ENABLED, Flag = "BhopFlag", Callback = function(v) BHOP_ENABLED = v end })
+registerControl("BhopFlag", "BHOP_ENABLED", mBhop)
+local mInfJump = moveSection:CreateToggle({ Name = "Infinite Jump (Space anywhere)", CurrentValue = INFINITE_JUMP_ENABLED, Flag = "InfiniteJumpFlag", Callback = function(v) INFINITE_JUMP_ENABLED = v end })
+registerControl("InfiniteJumpFlag", "INFINITE_JUMP_ENABLED", mInfJump)
+
+local mNoclip = moveSection:CreateToggle({ Name = "Enable NoClip", CurrentValue = NOCLIP_ENABLED, Flag = "NoclipFlag", Callback = function(v) NOCLIP_ENABLED = v local char = LocalPlayer.Character if char then if NOCLIP_ENABLED then applyNoClipToCharacter(char) else restoreNoClipForCharacter(char) end end end })
+registerControl("NoclipFlag", "NOCLIP_ENABLED", mNoclip)
+local mFly = moveSection:CreateToggle({ Name = "Enable Fly (WASD + Space/C)", CurrentValue = FLY_ENABLED, Flag = "FlyFlag", Callback = function(v) FLY_ENABLED = v local char = LocalPlayer.Character if char then if FLY_ENABLED then enableFlyForCharacter(char) else disableFlyForCharacter(char) end end end })
+registerControl("FlyFlag", "FLY_ENABLED", mFly)
+local mFlyS = moveSection:CreateSlider({ Name = "Fly Speed", Range = {10, 500}, Increment = 1, CurrentValue = FLY_SPEED, Flag = "FlySpeedFlag", Callback = function(v) FLY_SPEED = v end })
+registerControl("FlySpeedFlag", "FLY_SPEED", mFlyS)
+
+-- Misc Tab
+local miscSection = miscTab:CreateSection("Misc")
+local fovChanger = miscSection:CreateToggle({ Name = "Enable FOV Changer", CurrentValue = FOV_CHANGER_ENABLED, Flag = "FOVChangerFlag", Callback = function(v) FOV_CHANGER_ENABLED = v if not v then pcall(function() Camera.FieldOfView = ORIGINAL_FOV end) else pcall(function() Camera.FieldOfView = FOV_CHANGER_VALUE end) end end })
+registerControl("FOVChangerFlag", "FOV_CHANGER_ENABLED", fovChanger)
+local camFOV = miscSection:CreateSlider({ Name = "Camera FOV", Range = {50, 180}, Increment = 1, CurrentValue = FOV_CHANGER_VALUE, Flag = "CamFOVFlag", Callback = function(v) FOV_CHANGER_VALUE = v if FOV_CHANGER_ENABLED then pcall(function() Camera.FieldOfView = FOV_CHANGER_VALUE end) end end })
+registerControl("CamFOVFlag", "FOV_CHANGER_VALUE", camFOV)
+local antiAFK = miscSection:CreateToggle({ Name = "Anti AFK (Jump every Xs)", CurrentValue = ANTI_AFK_ENABLED, Flag = "AntiAFKFlag", Callback = function(v) ANTI_AFK_ENABLED = v if v then lastAntiAFK = tick() end end })
+registerControl("AntiAFKFlag", "ANTI_AFK_ENABLED", antiAFK)
+local activeListT = miscSection:CreateToggle({ Name = "Show Active List (Top-right)", CurrentValue = ACTIVE_LIST_ENABLED, Flag = "ActiveListFlag", Callback = function(v) ACTIVE_LIST_ENABLED = v end })
+registerControl("ActiveListFlag", "ACTIVE_LIST_ENABLED", activeListT)
+
+-- =================================================================================================
+-- Advanced Config Manager
+-- - Guarda múltiples configuraciones con nombre en archivos separados usando HttpService.
+-- - Soporta: listar, crear (Save As), sobrescribir, cargar, eliminar y refrescar.
+-- - Implementación del selector como popup con scrolling y botón de borrar en el mismo hub.
+-- - Cambiado: el scrollbar aparece cuando hay >= 3 configs (maxVisible = 3).
+-- - Mejora: solo un popup abierto a la vez (si se abre otro, cierra el anterior).
+-- =================================================================================================
+
+local CONFIG_FOLDER = "MemeSenseConfigs" -- carpeta donde se guardan archivos .json
+local function ensureConfigFolder()
+    if type(isfolder) == "function" and type(makefolder) == "function" then
+        local ok, exists = pcall(isfolder, CONFIG_FOLDER)
+        if not ok or not exists then
+            pcall(makefolder, CONFIG_FOLDER)
+        end
+    end
+end
+
+local function sanitizeName(name)
+    if type(name) ~= "string" then return nil end
+    local s = name:gsub("^%s+", ""):gsub("%s+$", "")
+    if s == "" then return nil end
+    -- reemplazar caracteres no deseados por _
+    s = s:gsub("[<>:\\/%%\"%|%?%*]", "_")
+    return s
+end
+
+local function getConfigFiles()
+    ensureConfigFolder()
+    local files = {}
+    if type(listfiles) == "function" then
+        local ok, res = pcall(listfiles, CONFIG_FOLDER)
+        if ok and type(res) == "table" then
+            for _, f in ipairs(res) do
+                if f:match("%.json$") then
+                    local name = f:match("([^/\\]+)%.json$")
+                    if name then table.insert(files, name) end
+                end
+            end
+            table.sort(files)
+            return files
+        end
+    end
+    -- Fallback: revisar meme_config.json (migración retrocompatibilidad)
+    local ok, _ = pcall(function() return readfile("meme_config.json") end)
+    if ok then
+        table.insert(files, "default")
+    end
+    return files
+end
+
+local function configFilePath(name)
+    name = sanitizeName(name)
+    if not name then return nil end
+    return CONFIG_FOLDER .. "/" .. name .. ".json"
+end
+
+local function saveConfigByName(name, cfgTable)
+    if type(cfgTable) ~= "table" then return false, "invalid cfg" end
+    local sName = sanitizeName(name)
+    if not sName then return false, "invalid name" end
+    ensureConfigFolder()
+    local path = configFilePath(sName)
+    local ok, json = pcall(function() return HttpService:JSONEncode(cfgTable) end)
+    if not ok or not json then return false, "encode_failed" end
+    local wrote = pcall(function() writefile(path, json) end)
+    if not wrote then return false, "write_failed" end
+    return true
+end
+
+local function readConfigByName(name)
+    local sName = sanitizeName(name)
+    if not sName then return false, "invalid name" end
+    local path = configFilePath(sName)
+    -- If file doesn't exist and name == "default", fallback to meme_config.json for migration
+    if pcall(function() return readfile(path) end) then
+        local ok, data = pcall(function() return readfile(path) end)
+        if not ok or not data then return false, "read_failed" end
+        local ok2, tbl = pcall(function() return HttpService:JSONDecode(data) end)
+        if not ok2 or type(tbl) ~= "table" then return false, "json_decode_failed" end
+        return true, tbl
+    else
+        -- fallback to old meme_config.json
+        local ok, data = pcall(function() return readfile("meme_config.json") end)
+        if not ok or not data then return false, "not_found" end
+        local ok2, tbl = pcall(function() return HttpService:JSONDecode(data) end)
+        if not ok2 or type(tbl) ~= "table" then return false, "json_decode_failed" end
+        return true, tbl
+    end
+end
+
+local function deleteConfigByName(name)
+    local sName = sanitizeName(name)
+    if not sName then return false, "invalid name" end
+    local path = configFilePath(sName)
+    local ok, _ = pcall(function() return readfile(path) end)
+    if not ok then return false, "not_found" end
+    local delOk = pcall(function() delfile(path) end)
+    if not delOk then return false, "delete_failed" end
+    return true
+end
+
+-- Construir objeto cfg desde variables actuales
+local function buildCurrentConfigTable()
+    local cfg = {
+        AIM_ENABLED = AIM_ENABLED,
+        AIM_MODE = AIM_MODE,
+        FOV_RADIUS = FOV_RADIUS,
+        AIM_SMOOTH = AIM_SMOOTH,
+        PREDICTION_ENABLED = PREDICTION_ENABLED,
+        PROJECTILE_SPEED = PROJECTILE_SPEED,
+        MAX_PREDICTION_TIME = MAX_PREDICTION_TIME,
+        TRIGGERBOT_ENABLED = TRIGGERBOT_ENABLED,
+        TRIGGERBOT_DELAY = TRIGGERBOT_DELAY,
+        ESP_ENABLED = ESP_ENABLED,
+        BOX_ESP_ENABLED = BOX_ESP_ENABLED,
+        TRACER_ESP_ENABLED = TRACER_ESP_ENABLED,
+        NAME_ESP_ENABLED = NAME_ESP_ENABLED,
+        HEALTH_ESP_ENABLED = HEALTH_ESP_ENABLED,
+        DISTANCE_ESP_ENABLED = DISTANCE_ESP_ENABLED,
+        SKELETON_ESP_ENABLED = SKELETON_ESP_ENABLED,
+        SPEED_ENABLED = SPEED_ENABLED,
+        SPEED_VALUE = SPEED_VALUE,
+        JUMP_ENABLED = JUMP_ENABLED,
+        JUMP_VALUE = JUMP_VALUE,
+        NOCLIP_ENABLED = NOCLIP_ENABLED,
+        FLY_ENABLED = FLY_ENABLED,
+        FLY_SPEED = FLY_SPEED,
+        HITBOX_EXPANDER_ENABLED = HITBOX_EXPANDER_ENABLED,
+        HITBOX_EXPANDER_AMOUNT = HITBOX_EXPANDER_AMOUNT,
+        FOV_CHANGER_ENABLED = FOV_CHANGER_ENABLED,
+        FOV_CHANGER_VALUE = FOV_CHANGER_VALUE,
+        ANTI_AFK_ENABLED = ANTI_AFK_ENABLED,
+        TEAM_CHECK_ENABLED = TEAM_CHECK_ENABLED,
+        MAX_DISTANCE = MAX_DISTANCE,
+    }
+    return cfg
+end
+
+local function applyConfigTable(cfg)
+    if type(cfg) ~= "table" then return false end
+    pcall(function()
+        if cfg["AIM_ENABLED"] ~= nil then AIM_ENABLED = cfg["AIM_ENABLED"] end
+        if cfg["AIM_MODE"] ~= nil then AIM_MODE = cfg["AIM_MODE"] end
+        if cfg["FOV_RADIUS"] ~= nil then FOV_RADIUS = cfg["FOV_RADIUS"]; circle.Radius = FOV_RADIUS end
+        if cfg["AIM_SMOOTH"] ~= nil then AIM_SMOOTH = cfg["AIM_SMOOTH"] end
+        if cfg["PREDICTION_ENABLED"] ~= nil then PREDICTION_ENABLED = cfg["PREDICTION_ENABLED"] end
+        if cfg["PROJECTILE_SPEED"] ~= nil then PROJECTILE_SPEED = cfg["PROJECTILE_SPEED"] end
+        if cfg["MAX_PREDICTION_TIME"] ~= nil then MAX_PREDICTION_TIME = cfg["MAX_PREDICTION_TIME"] end
+        if cfg["TRIGGERBOT_ENABLED"] ~= nil then TRIGGERBOT_ENABLED = cfg["TRIGGERBOT_ENABLED"] end
+        if cfg["TRIGGERBOT_DELAY"] ~= nil then TRIGGERBOT_DELAY = cfg["TRIGGERBOT_DELAY"] end
+        if cfg["ESP_ENABLED"] ~= nil then ESP_ENABLED = cfg["ESP_ENABLED"] end
+        if cfg["BOX_ESP_ENABLED"] ~= nil then BOX_ESP_ENABLED = cfg["BOX_ESP_ENABLED"] end
+        if cfg["TRACER_ESP_ENABLED"] ~= nil then TRACER_ESP_ENABLED = cfg["TRACER_ESP_ENABLED"] end
+        if cfg["NAME_ESP_ENABLED"] ~= nil then NAME_ESP_ENABLED = cfg["NAME_ESP_ENABLED"] end
+        if cfg["HEALTH_ESP_ENABLED"] ~= nil then HEALTH_ESP_ENABLED = cfg["HEALTH_ESP_ENABLED"] end
+        if cfg["DISTANCE_ESP_ENABLED"] ~= nil then DISTANCE_ESP_ENABLED = cfg["DISTANCE_ESP_ENABLED"] end
+        if cfg["SKELETON_ESP_ENABLED"] ~= nil then SKELETON_ESP_ENABLED = cfg["SKELETON_ESP_ENABLED"] end
+        if cfg["SPEED_ENABLED"] ~= nil then SPEED_ENABLED = cfg["SPEED_ENABLED"] end
+        if cfg["SPEED_VALUE"] ~= nil then SPEED_VALUE = cfg["SPEED_VALUE"] end
+        if cfg["JUMP_ENABLED"] ~= nil then JUMP_ENABLED = cfg["JUMP_ENABLED"] end
+        if cfg["JUMP_VALUE"] ~= nil then JUMP_VALUE = cfg["JUMP_VALUE"] end
+        if cfg["NOCLIP_ENABLED"] ~= nil then NOCLIP_ENABLED = cfg["NOCLIP_ENABLED"] end
+        if cfg["FLY_ENABLED"] ~= nil then FLY_ENABLED = cfg["FLY_ENABLED"] end
+        if cfg["FLY_SPEED"] ~= nil then FLY_SPEED = cfg["FLY_SPEED"] end
+        if cfg["HITBOX_EXPANDER_ENABLED"] ~= nil then HITBOX_EXPANDER_ENABLED = cfg["HITBOX_EXPANDER_ENABLED"] end
+        if cfg["HITBOX_EXPANDER_AMOUNT"] ~= nil then HITBOX_EXPANDER_AMOUNT = cfg["HITBOX_EXPANDER_AMOUNT"] end
+        if cfg["FOV_CHANGER_ENABLED"] ~= nil then FOV_CHANGER_ENABLED = cfg["FOV_CHANGER_ENABLED"] end
+        if cfg["FOV_CHANGER_VALUE"] ~= nil then FOV_CHANGER_VALUE = cfg["FOV_CHANGER_VALUE"] end
+        if cfg["ANTI_AFK_ENABLED"] ~= nil then ANTI_AFK_ENABLED = cfg["ANTI_AFK_ENABLED"] end
+        if cfg["TEAM_CHECK_ENABLED"] ~= nil then TEAM_CHECK_ENABLED = cfg["TEAM_CHECK_ENABLED"] end
+        if cfg["MAX_DISTANCE"] ~= nil then MAX_DISTANCE = cfg["MAX_DISTANCE"] end
+
+        -- Actualizar UI (buscar flag asociado)
+        for flag, varName in pairs(flagToVar) do
+            if varName and cfg[varName] ~= nil then
+                applyUIValue(flag, cfg[varName])
+            end
+        end
+    end)
+    return true
+end
+
+-- Migrar viejo meme_config.json a carpeta de configs si existe (una vez)
+do
+    local okOld, data = pcall(function() return readfile("meme_config.json") end)
+    if okOld and data then
+        local ok, tbl = pcall(function() return HttpService:JSONDecode(data) end)
+        if ok and type(tbl) == "table" then
+            ensureConfigFolder()
+            pcall(function() writefile(CONFIG_FOLDER .. "/default.json", HttpService:JSONEncode(tbl)) end)
+            pcall(function() Rayfield:Notify({ Title = "MemeSense", Content = "Config antigua migrada a MemeSenseConfigs/default.json", Duration = 3 }) end)
+        end
+    end
+end
+
+-- =================================================================================================
+-- Settings Tab: Advanced Config Manager UI (popup selector con scroll y botón de borrar)
+-- - Show scrollbar when >= 3 configs (maxVisible = 3)
+-- - Ensure only one popup open at a time: currentPopup variable
+-- =================================================================================================
+
+local settingsSection = settingsTab:CreateSection("Configuration")
+
+-- UI state
+local configNameInput = ""
+local configDropdownSelection = nil
+local savedConfigsButtonRef = nil -- referencia al botón que abre el selector
+
+-- Single-popup manager
+local currentPopup = nil
+local function closeCurrentPopup()
+    if currentPopup and type(currentPopup.Destroy) == "function" then
+        pcall(function() currentPopup:Destroy() end)
+    end
+    currentPopup = nil
+end
+
+-- Popup helper para introducir nombre (fallback seguro)
+local function openConfigNamePopup(initialText, onConfirm)
+    -- close any other popup
+    closeCurrentPopup()
+
+    local sg = Instance.new("ScreenGui")
+    sg.Name = "MemeSense_ConfigNamePopup"
+    sg.ResetOnSpawn = false
+    sg.IgnoreGuiInset = true
+    sg.DisplayOrder = 100001
+    sg.Parent = LocalPlayer:WaitForChild("PlayerGui")
+
+    local frame = Instance.new("Frame")
+    frame.Size = UDim2.new(0, 360, 0, 120)
+    frame.Position = UDim2.new(0.5, -180, 0.5, -60)
+    frame.BackgroundColor3 = Color3.fromRGB(25,25,25)
+    frame.BorderSizePixel = 0
+    frame.AnchorPoint = Vector2.new(0,0)
+    frame.Parent = sg
+
+    local title = Instance.new("TextLabel")
+    title.Size = UDim2.new(1, -16, 0, 24)
+    title.Position = UDim2.new(0, 8, 0, 8)
+    title.BackgroundTransparency = 1
+    title.Text = "Config Name"
+    title.TextColor3 = Color3.new(1,1,1)
+    title.Font = Enum.Font.SourceSansBold
+    title.TextSize = 16
+    title.TextXAlignment = Enum.TextXAlignment.Left
+    title.Parent = frame
+
+    local tb = Instance.new("TextBox")
+    tb.Size = UDim2.new(0, 344, 0, 36)
+    tb.Position = UDim2.new(0, 8, 0, 36)
+    tb.BackgroundColor3 = Color3.fromRGB(40,40,40)
+    tb.TextColor3 = Color3.new(1,1,1)
+    tb.Text = tostring(initialText or "")
+    tb.ClearTextOnFocus = false
+    tb.Font = Enum.Font.SourceSans
+    tb.TextSize = 18
+    tb.Parent = frame
+
+    local okBtn = Instance.new("TextButton")
+    okBtn.Size = UDim2.new(0, 120, 0, 28)
+    okBtn.Position = UDim2.new(1, -128, 1, -36)
+    okBtn.AnchorPoint = Vector2.new(0,0)
+    okBtn.BackgroundColor3 = Color3.fromRGB(60,160,60)
+    okBtn.TextColor3 = Color3.new(1,1,1)
+    okBtn.Text = "OK"
+    okBtn.Font = Enum.Font.SourceSansBold
+    okBtn.TextSize = 16
+    okBtn.Parent = frame
+
+    local cancelBtn = Instance.new("TextButton")
+    cancelBtn.Size = UDim2.new(0, 120, 0, 28)
+    cancelBtn.Position = UDim2.new(0, 8, 1, -36)
+    cancelBtn.BackgroundColor3 = Color3.fromRGB(160,60,60)
+    cancelBtn.TextColor3 = Color3.new(1,1,1)
+    cancelBtn.Text = "Cancel"
+    cancelBtn.Font = Enum.Font.SourceSansBold
+    cancelBtn.TextSize = 16
+    cancelBtn.Parent = frame
+
+    local function close()
+        pcall(function() sg:Destroy() end)
+        if currentPopup and currentPopup.Destroy == close then currentPopup = nil end
+    end
+
+    okBtn.Activated:Connect(function()
+        local text = tostring(tb.Text or "")
+        if text and text:match("%S") then
+            pcall(function() onConfirm(text) end)
+            close()
+        else
+            pcall(function() StarterGui:SetCore("SendNotification", {Title = "MemeSense", Text = "Nombre inválido", Duration = 2}) end)
+        end
+    end)
+    cancelBtn.Activated:Connect(close)
+
+    tb.FocusLost:Connect(function(enter)
+        if enter then
+            local text = tostring(tb.Text or "")
+            if text and text:match("%S") then
+                pcall(function() onConfirm(text) end)
+                close()
+            else
+                pcall(function() StarterGui:SetCore("SendNotification", {Title = "MemeSense", Text = "Nombre inválido", Duration = 2}) end)
+            end
+        end
+    end)
+
+    -- register as current popup
+    currentPopup = { Destroy = close }
+    return {
+        Destroy = close
+    }
+end
+
+-- Popup helper para seleccionar config (usa getConfigFiles() al abrir para listar los archivos actuales)
+-- Muestra hasta 3 entradas visibles antes de necesitar scroll (maxVisible = 3).
+-- Incluye botones: Load Selected, Delete Selected, Refresh, Close.
+local function openConfigSelectPopup(onSelect)
+    -- close any other popup
+    closeCurrentPopup()
+
+    local options = getConfigFiles()
+    local sg = Instance.new("ScreenGui")
+    sg.Name = "MemeSense_ConfigSelectPopup"
+    sg.ResetOnSpawn = false
+    sg.IgnoreGuiInset = true
+    sg.DisplayOrder = 100002
+    sg.Parent = LocalPlayer:WaitForChild("PlayerGui")
+
+    local maxVisible = 3
+    local itemHeight = 28
+    local headerH = 36
+    local footerH = 50
+    local visibleCount = math.min(#options, maxVisible)
+    local listH = itemHeight * visibleCount
+    local totalH = headerH + listH + footerH
+    if totalH < 140 then totalH = 140 end
+    if totalH > 500 then totalH = 500 end
+
+    local frame = Instance.new("Frame")
+    frame.Size = UDim2.new(0, 360, 0, totalH)
+    frame.Position = UDim2.new(0.5, -180, 0.5, -totalH/2)
+    frame.BackgroundColor3 = Color3.fromRGB(25,25,25)
+    frame.BorderSizePixel = 0
+    frame.AnchorPoint = Vector2.new(0,0)
+    frame.Parent = sg
+
+    local title = Instance.new("TextLabel")
+    title.Size = UDim2.new(1, -16, 0, 24)
+    title.Position = UDim2.new(0, 8, 0, 8)
+    title.BackgroundTransparency = 1
+    title.Text = "Select Config"
+    title.TextColor3 = Color3.new(1,1,1)
+    title.Font = Enum.Font.SourceSansBold
+    title.TextSize = 16
+    title.TextXAlignment = Enum.TextXAlignment.Left
+    title.Parent = frame
+
+    -- Scrolling frame (always there, but height changes)
+    local scroll = Instance.new("ScrollingFrame")
+    scroll.Name = "ConfigsScroll"
+    scroll.Size = UDim2.new(1, -16, 0, listH)
+    scroll.Position = UDim2.new(0, 8, 0, headerH)
+    scroll.CanvasSize = UDim2.new(0, 0, 0, #options * (itemHeight + 4))
+    scroll.ScrollBarThickness = 6
+    scroll.BackgroundTransparency = 1
+    scroll.Parent = frame
+
+    local uiLayout = Instance.new("UIListLayout")
+    uiLayout.Parent = scroll
+    uiLayout.SortOrder = Enum.SortOrder.LayoutOrder
+    uiLayout.Padding = UDim.new(0, 4)
+
+    local selectedBtn = nil
+    local selectedName = nil
+    local btns = {}
+
+    local function clearSelectionVisual()
+        if selectedBtn and selectedBtn.Parent then
+            pcall(function() selectedBtn.BackgroundColor3 = Color3.fromRGB(40,40,40) end)
+        end
+        selectedBtn = nil
+        selectedName = nil
+    end
+
+    -- Build list items
+    for i, opt in ipairs(options) do
+        local btn = Instance.new("TextButton")
+        btn.Size = UDim2.new(1, 0, 0, itemHeight)
+        btn.BackgroundColor3 = Color3.fromRGB(40,40,40)
+        btn.TextColor3 = Color3.new(1,1,1)
+        btn.Font = Enum.Font.SourceSans
+        btn.TextSize = 14
+        btn.Text = opt
+        btn.LayoutOrder = i
+        btn.Parent = scroll
+
+        btn.Activated:Connect(function()
+            -- select (do not auto-close)
+            if selectedBtn then
+                pcall(function() selectedBtn.BackgroundColor3 = Color3.fromRGB(40,40,40) end)
+            end
+            selectedBtn = btn
+            selectedName = opt
+            pcall(function() btn.BackgroundColor3 = Color3.fromRGB(70,70,70) end)
+            -- update global selection and savedConfigsButtonRef label
+            configDropdownSelection = opt
+            pcall(function()
+                if savedConfigsButtonRef and type(savedConfigsButtonRef.Set) == "function" then
+                    savedConfigsButtonRef:Set("Saved: " .. tostring(opt))
+                elseif savedConfigsButtonRef and typeof(savedConfigsButtonRef) == "Instance" and (savedConfigsButtonRef:IsA("TextButton") or savedConfigsButtonRef:IsA("TextLabel")) then
+                    savedConfigsButtonRef.Text = "Saved: " .. tostring(opt)
+                end
+            end)
+        end)
+
+        btns[opt] = btn
+    end
+
+    -- Footer buttons positions
+    local btnY = headerH + listH + 6
+    local loadBtn = Instance.new("TextButton")
+    loadBtn.Size = UDim2.new(0, 80, 0, 28)
+    loadBtn.Position = UDim2.new(0, 8, 0, btnY)
+    loadBtn.AnchorPoint = Vector2.new(0,0)
+    loadBtn.BackgroundColor3 = Color3.fromRGB(60,160,60)
+    loadBtn.TextColor3 = Color3.new(1,1,1)
+    loadBtn.Font = Enum.Font.SourceSans
+    loadBtn.TextSize = 14
+    loadBtn.Text = "Load"
+    loadBtn.Parent = frame
+    loadBtn.Activated:Connect(function()
+        if not selectedName then
+            Rayfield:Notify({ Title = "Config", Content = "Select a config first", Duration = 2 })
+            return
+        end
+        local ok, res = readConfigByName(selectedName)
+        if not ok then
+            Rayfield:Notify({ Title = "Config", Content = "Error reading: " .. tostring(res), Duration = 2 })
+            return
+        end
+        applyConfigTable(res)
+        Rayfield:Notify({ Title = "Config", Content = "Loaded: " .. tostring(selectedName), Duration = 2 })
+        pcall(function() sg:Destroy() end)
+        currentPopup = nil
+        pcall(function() onSelect(selectedName) end)
+    end)
+
+    local deleteBtn = Instance.new("TextButton")
+    deleteBtn.Size = UDim2.new(0, 80, 0, 28)
+    deleteBtn.Position = UDim2.new(0, 96, 0, btnY)
+    deleteBtn.AnchorPoint = Vector2.new(0,0)
+    deleteBtn.BackgroundColor3 = Color3.fromRGB(200,80,80)
+    deleteBtn.TextColor3 = Color3.new(1,1,1)
+    deleteBtn.Font = Enum.Font.SourceSans
+    deleteBtn.TextSize = 14
+    deleteBtn.Text = "Delete"
+    deleteBtn.Parent = frame
+    deleteBtn.Activated:Connect(function()
+        if not selectedName then
+            Rayfield:Notify({ Title = "Config", Content = "Select a config to delete", Duration = 2 })
+            return
+        end
+        local ok, err = deleteConfigByName(selectedName)
+        if not ok then
+            Rayfield:Notify({ Title = "Config", Content = "Delete failed: " .. tostring(err), Duration = 2 })
+            return
+        end
+        Rayfield:Notify({ Title = "Config", Content = "Deleted: " .. tostring(selectedName), Duration = 2 })
+        -- remove button from scroll and update listing
+        local b = btns[selectedName]
+        if b then pcall(function() b:Destroy() end) end
+        btns[selectedName] = nil
+        configDropdownSelection = nil
+        clearSelectionVisual()
+        -- refresh scroll canvas size and buttons
+        options = getConfigFiles()
+        scroll.CanvasSize = UDim2.new(0, 0, 0, #options * (itemHeight + 4))
+        pcall(function()
+            if savedConfigsButtonRef and type(savedConfigsButtonRef.Set) == "function" then
+                savedConfigsButtonRef:Set("Select Saved Config (" .. tostring(#options) .. ")")
+            elseif savedConfigsButtonRef and typeof(savedConfigsButtonRef) == "Instance" and (savedConfigsButtonRef:IsA("TextButton") or savedConfigsButtonRef:IsA("TextLabel")) then
+                savedConfigsButtonRef.Text = "Select Saved Config (" .. tostring(#options) .. ")"
+            end
+        end)
+    end)
+
+    local refreshBtn = Instance.new("TextButton")
+    refreshBtn.Size = UDim2.new(0, 80, 0, 28)
+    refreshBtn.Position = UDim2.new(0, 184, 0, btnY)
+    refreshBtn.AnchorPoint = Vector2.new(0,0)
+    refreshBtn.BackgroundColor3 = Color3.fromRGB(80,160,200)
+    refreshBtn.TextColor3 = Color3.new(1,1,1)
+    refreshBtn.Font = Enum.Font.SourceSans
+    refreshBtn.TextSize = 14
+    refreshBtn.Text = "Refresh"
+    refreshBtn.Parent = frame
+    refreshBtn.Activated:Connect(function()
+        -- rebuild list: destroy all children in scroll except layout and recreate
+        for _, child in ipairs(scroll:GetChildren()) do
+            if child ~= uiLayout then pcall(function() child:Destroy() end) end
+        end
+        options = getConfigFiles()
+        scroll.CanvasSize = UDim2.new(0, 0, 0, #options * (itemHeight + 4))
+        btns = {}
+        selectedName = nil
+        selectedBtn = nil
+        for i, opt in ipairs(options) do
+            local btn = Instance.new("TextButton")
+            btn.Size = UDim2.new(1, 0, 0, itemHeight)
+            btn.BackgroundColor3 = Color3.fromRGB(40,40,40)
+            btn.TextColor3 = Color3.new(1,1,1)
+            btn.Font = Enum.Font.SourceSans
+            btn.TextSize = 14
+            btn.Text = opt
+            btn.LayoutOrder = i
+            btn.Parent = scroll
+            btn.Activated:Connect(function()
+                if selectedBtn then pcall(function() selectedBtn.BackgroundColor3 = Color3.fromRGB(40,40,40) end) end
+                selectedBtn = btn
+                selectedName = opt
+                pcall(function() btn.BackgroundColor3 = Color3.fromRGB(70,70,70) end)
+                configDropdownSelection = opt
+                pcall(function()
+                    if savedConfigsButtonRef and type(savedConfigsButtonRef.Set) == "function" then
+                        savedConfigsButtonRef:Set("Saved: " .. tostring(opt))
+                    elseif savedConfigsButtonRef and typeof(savedConfigsButtonRef) == "Instance" and (savedConfigsButtonRef:IsA("TextButton") or savedConfigsButtonRef:IsA("TextLabel")) then
+                        savedConfigsButtonRef.Text = "Saved: " .. tostring(opt)
+                    end
+                end)
+            end)
+            btns[opt] = btn
+        end
+        Rayfield:Notify({ Title = "Config", Content = "Refreshed list (" .. tostring(#options) .. ")", Duration = 2 })
+    end)
+
+    local closeBtn = Instance.new("TextButton")
+    closeBtn.Size = UDim2.new(0, 80, 0, 28)
+    closeBtn.Position = UDim2.new(0, 272, 0, btnY)
+    closeBtn.AnchorPoint = Vector2.new(0,0)
+    closeBtn.BackgroundColor3 = Color3.fromRGB(160,60,60)
+    closeBtn.TextColor3 = Color3.new(1,1,1)
+    closeBtn.Font = Enum.Font.SourceSans
+    closeBtn.TextSize = 14
+    closeBtn.Text = "Close"
+    closeBtn.Parent = frame
+    closeBtn.Activated:Connect(function()
+        pcall(function() sg:Destroy() end)
+        currentPopup = nil
+    end)
+
+    -- register as current popup (with Destroy clearing currentPopup)
+    local function close()
+        pcall(function() sg:Destroy() end)
+        if currentPopup and currentPopup.Destroy == close then currentPopup = nil end
+    end
+    currentPopup = { Destroy = close }
+
+    return {
+        Destroy = close
+    }
+end
+
+-- Settings UI controls (robustos)
+-- 1) Config name input: intenta usar CreateTextBox, si no existe usa popup a través de botón
+local textboxObj = nil
+if settingsSection and type(settingsSection.CreateTextBox) == "function" then
+    textboxObj = settingsSection:CreateTextBox({
+        Name = "Config Name (for Save As)",
+        PlaceholderText = "e.g. Arsenal Legit",
+        Text = "",
+        Callback = function(val) configNameInput = tostring(val or "") end
+    })
+elseif settingsTab and type(settingsTab.CreateTextBox) == "function" then
+    textboxObj = settingsTab:CreateTextBox({
+        Name = "Config Name (for Save As)",
+        PlaceholderText = "e.g. Arsenal Legit",
+        Text = "",
+        Callback = function(val) configNameInput = tostring(val or "") end
+    })
+else
+    textboxObj = settingsSection:CreateButton({
+        Name = "Set Config Name",
+        Callback = function()
+            -- when opening, ensure any other popup closes
+            openConfigNamePopup(configNameInput, function(v)
+                configNameInput = tostring(v or "")
+                Rayfield:Notify({ Title = "MemeSense", Content = "Config name set: " .. configNameInput, Duration = 2 })
+            end)
+        end
+    })
+end
+
+-- 2) Saved Configs selector: botón que abre popup con getConfigFiles() en tiempo real
+savedConfigsButtonRef = settingsSection:CreateButton({
+    Name = "Select Saved Config",
+    Callback = function()
+        openConfigSelectPopup(function(selected)
+            Rayfield:Notify({ Title = "Config", Content = "Selected: " .. tostring(selected), Duration = 2 })
+        end)
+    end
+})
+
+-- Save As (create new config)
+settingsSection:CreateButton({
+    Name = "Save As (create new config)",
+    Callback = function()
+        local name = sanitizeName(configNameInput)
+        if not name then
+            Rayfield:Notify({ Title = "Config", Content = "Nombre inválido para guardar", Duration = 2 })
+            return
+        end
+        local cfg = buildCurrentConfigTable()
+        local ok, err = saveConfigByName(name, cfg)
+        if ok then
+            Rayfield:Notify({ Title = "Config", Content = "Guardado como: " .. name, Duration = 2 })
+            -- update savedConfigsButtonRef label to reflect new count
+            local files = getConfigFiles()
+            pcall(function()
+                if savedConfigsButtonRef and type(savedConfigsButtonRef.Set) == "function" then
+                    savedConfigsButtonRef:Set("Select Saved Config (" .. tostring(#files) .. ")")
+                elseif savedConfigsButtonRef and typeof(savedConfigsButtonRef) == "Instance" and (savedConfigsButtonRef:IsA("TextButton") or savedConfigsButtonRef:IsA("TextLabel")) then
+                    savedConfigsButtonRef.Text = "Select Saved Config (" .. tostring(#files) .. ")"
+                end
+            end)
+        else
+            Rayfield:Notify({ Title = "Config", Content = "Error al guardar: " .. tostring(err), Duration = 2 })
+        end
+    end
+})
+
+-- Overwrite Selected
+settingsSection:CreateButton({
+    Name = "Overwrite Selected",
+    Callback = function()
+        local sel = configDropdownSelection
+        if not sel or sel == "" then
+            Rayfield:Notify({ Title = "Config", Content = "Ninguna configuración seleccionada", Duration = 2 })
+            return
+        end
+        local cfg = buildCurrentConfigTable()
+        local ok, err = saveConfigByName(sel, cfg)
+        if ok then
+            Rayfield:Notify({ Title = "Config", Content = "Sobrescrito: " .. sel, Duration = 2 })
+        else
+            Rayfield:Notify({ Title = "Config", Content = "Error al sobrescribir: " .. tostring(err), Duration = 2 })
+        end
+    end
+})
+
+-- Load Selected
+settingsSection:CreateButton({
+    Name = "Load Selected",
+    Callback = function()
+        local sel = configDropdownSelection
+        if not sel or sel == "" then
+            Rayfield:Notify({ Title = "Config", Content = "Ninguna configuración seleccionada", Duration = 2 })
+            return
+        end
+        local ok, res = readConfigByName(sel)
+        if not ok then
+            Rayfield:Notify({ Title = "Config", Content = "Error al leer: " .. tostring(res), Duration = 2 })
+            return
+        end
+        local applied = applyConfigTable(res)
+        if applied then
+            Rayfield:Notify({ Title = "Config", Content = "Configuración cargada: " .. sel, Duration = 2 })
+        else
+            Rayfield:Notify({ Title = "Config", Content = "Fallo al aplicar configuración", Duration = 2 })
+        end
+    end
+})
+
+-- Delete Selected
+settingsSection:CreateButton({
+    Name = "Delete Selected",
+    Callback = function()
+        local sel = configDropdownSelection
+        if not sel or sel == "" then
+            Rayfield:Notify({ Title = "Config", Content = "Ninguna configuración seleccionada", Duration = 2 })
+            return
+        end
+        local ok, err = deleteConfigByName(sel)
+        if ok then
+            Rayfield:Notify({ Title = "Config", Content = "Eliminado: " .. sel, Duration = 2 })
+            configDropdownSelection = nil
+            -- update savedConfigsButtonRef text
+            local files = getConfigFiles()
+            pcall(function()
+                if savedConfigsButtonRef and type(savedConfigsButtonRef.Set) == "function" then
+                    savedConfigsButtonRef:Set("Select Saved Config (" .. tostring(#files) .. ")")
+                elseif savedConfigsButtonRef and typeof(savedConfigsButtonRef) == "Instance" and (savedConfigsButtonRef:IsA("TextButton") or savedConfigsButtonRef:IsA("TextLabel")) then
+                    savedConfigsButtonRef.Text = "Select Saved Config (" .. tostring(#files) .. ")"
+                end
+            end)
+        else
+            Rayfield:Notify({ Title = "Config", Content = "Error al eliminar: " .. tostring(err), Duration = 2 })
+        end
+    end
+})
+
+-- Refresh list
+settingsSection:CreateButton({
+    Name = "Refresh Config List",
+    Callback = function()
+        local files = getConfigFiles()
+        Rayfield:Notify({ Title = "Config", Content = "Lista de configs: " .. tostring(#files) .. " archivos", Duration = 2 })
+        pcall(function()
+            if savedConfigsButtonRef and type(savedConfigsButtonRef.Set) == "function" then
+                savedConfigsButtonRef:Set("Select Saved Config (" .. tostring(#files) .. ")")
+            elseif savedConfigsButtonRef and typeof(savedConfigsButtonRef) == "Instance" and (savedConfigsButtonRef:IsA("TextButton") or savedConfigsButtonRef:IsA("TextLabel")) then
+                savedConfigsButtonRef.Text = "Select Saved Config (" .. tostring(#files) .. ")"
+            end
+        end)
+    end
+})
+
+-- NOTE: Legacy "Save Config (legacy meme_config.json)" and "Load Config (legacy meme_config.json)" buttons
+-- have been removed from the UI as requested. Migration from an existing meme_config.json still occurs on load.
+
+-- Simple watermark overlay
+local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+local watermarkGui = Instance.new("ScreenGui")
+watermarkGui.Name = "MemeSenseOverlay"
+watermarkGui.IgnoreGuiInset = true
+watermarkGui.ResetOnSpawn = false
+watermarkGui.DisplayOrder = 99999
+watermarkGui.Parent = PlayerGui
+local watermark = Instance.new("TextLabel")
+watermark.Size = UDim2.new(0,160,0,20)
+watermark.Position = UDim2.new(0,8,0,8)
+watermark.BackgroundTransparency = 1
+watermark.Text = "MemeSense"
+watermark.Font = Enum.Font.SourceSansBold
+watermark.TextSize = 14
+watermark.TextXAlignment = Enum.TextXAlignment.Left
+watermark.Parent = watermarkGui
+
+-- =================================================================================================
+-- Input handling (global) + character events + main loop
+-- =================================================================================================
+
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    if gameProcessed then return end
+    if captureState and captureState.capturing then return end
+    if input.UserInputType == Enum.UserInputType.Keyboard and input.KeyCode == Enum.KeyCode.Space then
+        if INFINITE_JUMP_ENABLED then
+            local char = LocalPlayer.Character
+            local humanoid = char and char:FindFirstChildOfClass("Humanoid")
+            if humanoid and humanoid.Health > 0 then
+                pcall(function() humanoid:ChangeState(Enum.HumanoidStateType.Jumping) end)
+            end
+        end
+        if BHOP_ENABLED then IS_SPACE_PRESSED = true end
+    end
+
+    if type(AIM_TOGGLE_KEY) == "table" and AIM_TOGGLE_KEY.type == "Mouse" then
+        if input.UserInputType == AIM_TOGGLE_KEY.input then AIM_TOGGLE_STATE = not AIM_TOGGLE_STATE end
+    else
+        if input.UserInputType == Enum.UserInputType.Keyboard and type(AIM_TOGGLE_KEY) == "EnumItem" then
+            if input.KeyCode == AIM_TOGGLE_KEY then AIM_TOGGLE_STATE = not AIM_TOGGLE_STATE end
+        end
+    end
+end)
+
+UserInputService.InputEnded:Connect(function(input, gameProcessed)
+    if BHOP_ENABLED and input.KeyCode == Enum.KeyCode.Space then IS_SPACE_PRESSED = false end
+end)
+
+local function setupOriginalSpeed(character)
+    local humanoid = character:FindFirstChildOfClass("Humanoid")
+    if humanoid then ORIGINAL_WALK_SPEED = humanoid.WalkSpeed end
+end
+if LocalPlayer.Character then setupOriginalSpeed(LocalPlayer.Character) end
+LocalPlayer.CharacterAdded:Connect(setupOriginalSpeed)
+
+LocalPlayer.CharacterAdded:Connect(function(char)
+    task.wait(0.1)
+    if NOCLIP_ENABLED then applyNoClipToCharacter(char) end
+    if FLY_ENABLED then enableFlyForCharacter(char) end
+end)
+LocalPlayer.CharacterRemoving:Connect(function(char)
+    restoreNoClipForCharacter(char)
+    disableFlyForCharacter(char)
+    originalCanCollide[char] = nil
+    originalPlatformStand[char] = nil
+end)
+
+local function isHoldPressed()
+    if AIM_HOLD.type == "Mouse" then
+        if AIM_HOLD.input then
+            local ok, res = pcall(function() return UserInputService:IsMouseButtonPressed(AIM_HOLD.input) end)
+            return ok and res
+        end
+        return false
+    else
+        if AIM_HOLD.key and type(AIM_HOLD.key) == "EnumItem" then
+            local ok, res = pcall(function() return UserInputService:IsKeyDown(AIM_HOLD.key) end)
+            return ok and res
+        end
+        return false
+    end
+end
+
+-- Helper: compute mouse smooth factor (mapped from AIM_SMOOTH where 1=fast,50=slow)
+local function computeMouseSmoothFactor()
+    -- Map AIM_SMOOTH (1..50) to mouse factor (1.0 .. 0.05) where 1 -> fast direct movement, 0.05 -> very slow
+    local minSmooth, maxSmooth = 1, 50
+    local t = math.clamp((AIM_SMOOTH - minSmooth) / (maxSmooth - minSmooth), 0, 1) -- 0..1, 0 is fast
+    local factor = 1 - t -- 1..0
+    local mapped = math.clamp(0.05 + factor * 0.95, 0.05, 1) -- 0.05..1
+    return mapped
+end
+
+RunService.RenderStepped:Connect(function()
+    screenCenter = getScreenCenter()
+    bottomCenter = Vector2.new(Camera.ViewportSize.X/2, Camera.ViewportSize.Y)
+
+    circle.Visible = AIM_ENABLED and FOV_VISIBLE
+    circle.Position = screenCenter
+    circle.Radius = FOV_RADIUS
+
+    if FOV_CHANGER_ENABLED then pcall(function() Camera.FieldOfView = FOV_CHANGER_VALUE end) else pcall(function() Camera.FieldOfView = ORIGINAL_FOV end) end
+
+    local char = LocalPlayer.Character
+    local humanoid = char and char:FindFirstChildOfClass("Humanoid")
+    if humanoid and humanoid.Health > 0 then
+        if SPEED_ENABLED then humanoid.WalkSpeed = SPEED_VALUE else humanoid.WalkSpeed = ORIGINAL_WALK_SPEED end
+        if JUMP_ENABLED then humanoid.JumpPower = JUMP_VALUE else humanoid.JumpPower = 50 end
+        if BHOP_ENABLED and IS_SPACE_PRESSED then
+            local state = humanoid:GetState()
+            local isMoving = humanoid.MoveDirection.Magnitude > 0
+            if (state == Enum.HumanoidStateType.Running or state == Enum.HumanoidStateType.Landed or state == Enum.HumanoidStateType.RunningNoPhysics) and isMoving then
+                humanoid:ChangeState(Enum.HumanoidStateType.Jumping)
+            end
+        end
+    end
+
+    if char then
+        if NOCLIP_ENABLED then pcall(function() applyNoClipToCharacter(char) end) else pcall(function() restoreNoClipForCharacter(char) end) end
+    end
+
+    if FLY_ENABLED and char then
+        local hrp = char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("Torso") or char:FindFirstChild("LowerTorso")
+        local humanoidLocal = char:FindFirstChildOfClass("Humanoid")
+        if hrp then
+            local now = tick()
+            local dt = math.clamp(now - lastFlyTick, 0, 0.1)
+            lastFlyTick = now
+            if humanoidLocal then pcall(function() humanoidLocal.PlatformStand = true end) end
+            local moveVec = Vector3.new(0,0,0)
+            local forward = Vector3.new(Camera.CFrame.LookVector.X, 0, Camera.CFrame.LookVector.Z).unit
+            local right = Vector3.new(Camera.CFrame.RightVector.X, 0, Camera.CFrame.RightVector.Z).unit
+            if UserInputService:IsKeyDown(Enum.KeyCode.W) then moveVec = moveVec + forward end
+            if UserInputService:IsKeyDown(Enum.KeyCode.S) then moveVec = moveVec - forward end
+            if UserInputService:IsKeyDown(Enum.KeyCode.A) then moveVec = moveVec - right end
+            if UserInputService:IsKeyDown(Enum.KeyCode.D) then moveVec = moveVec + right end
+            if UserInputService:IsKeyDown(Enum.KeyCode.Space) then moveVec = moveVec + Vector3.new(0,1,0) end
+            if UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) or UserInputService:IsKeyDown(Enum.KeyCode.C) then moveVec = moveVec - Vector3.new(0,1,0) end
+            if moveVec.Magnitude > 0 then
+                moveVec = moveVec.unit * FLY_SPEED * dt
+                local newCFrame = hrp.CFrame + moveVec
+                pcall(function() hrp.CFrame = newCFrame end)
+            end
+        end
+    else
+        if char then
+            local humanoidLocal = char:FindFirstChildOfClass("Humanoid")
+            if humanoidLocal and originalPlatformStand[char] ~= nil then
+                pcall(function() humanoidLocal.PlatformStand = originalPlatformStand[char] end)
+                originalPlatformStand[char] = nil
+            end
+        end
+    end
+
+    if ANTI_AFK_ENABLED then
+        local now = tick()
+        if now - lastAntiAFK >= ANTI_AFK_INTERVAL then
+            lastAntiAFK = now
+            local afkChar = LocalPlayer.Character
+            local afkHumanoid = afkChar and afkChar:FindFirstChildOfClass("Humanoid")
+            if afkHumanoid and afkHumanoid.Health > 0 then pcall(function() afkHumanoid.Jump = true end) end
+        end
+    end
+
+    if TRIGGERBOT_ENABLED then
+        local target = Mouse.Target
+        local targetCharacter = target and target.Parent
+        local targetPlayer = targetCharacter and Players:GetPlayerFromCharacter(targetCharacter)
+        local targetHumanoid = targetCharacter and targetCharacter:FindFirstChildOfClass("Humanoid")
+        if targetPlayer and targetPlayer ~= LocalPlayer and targetHumanoid and targetHumanoid.Health > 0 then
+            if not (TEAM_CHECK_ENABLED and LocalPlayer.Team and targetPlayer.Team and LocalPlayer.Team == targetPlayer.Team) then
+                pcall(function() mouse1press() end)
+                task.wait(TRIGGERBOT_DELAY)
+                pcall(function() mouse1release() end)
+            end
+        end
+    end
+
+    -- ESP update / cleanup
+    local playersInGame = Players:GetPlayers()
+    local activePlayers = {}
+    for _, p in ipairs(playersInGame) do activePlayers[p] = true end
+    local playersToRemove = {}
+    for player, objs in pairs(drawings) do if not activePlayers[player] then table.insert(playersToRemove, player) end end
+    for _, player in ipairs(playersToRemove) do removeESP(player) end
+
+    for player, objs in pairs(drawings) do
+        local char = player.Character
+        local hrp = char and char:FindFirstChild("HumanoidRootPart", true)
+        local head = char and char:FindFirstChild("Head", true)
+        local humanoid = char and char:FindFirstChildOfClass("Humanoid")
+        local isAlive = humanoid and humanoid.Health > 0
+
+        local function hideAllDrawings()
+            for name, obj in pairs(objs) do
+                if type(obj) == "table" and name == "skeleton" then
+                    for _, line in pairs(obj) do line.Visible = false end
+                else
+                    obj.Visible = false
+                end
+            end
+        end
+
+        if not char or not hrp or not head or not isAlive or not ESP_ENABLED or (TEAM_CHECK_ENABLED and LocalPlayer.Team and player.Team and LocalPlayer.Team == player.Team) then
+            hideAllDrawings()
+            if HITBOX_EXPANDER_ENABLED then restoreHitboxes(player) end
+        else
+            local hrpPos = hrp.Position
+            local dist3D = (Camera.CFrame.Position - hrpPos).Magnitude
+            if dist3D > MAX_DISTANCE then
+                hideAllDrawings()
+                if HITBOX_EXPANDER_ENABLED then restoreHitboxes(player) end
+            else
+                if HITBOX_EXPANDER_ENABLED then applyHitboxExpand(player) end
+                local partPos, onScreen = Camera:WorldToViewportPoint(hrpPos)
+                local boxPos = Vector2.new(partPos.X, partPos.Y)
+                local headPos, headOnScreen = Camera:WorldToViewportPoint(head.Position)
+                local head2D = Vector2.new(headPos.X, headPos.Y)
+
+                if not onScreen and not headOnScreen then
+                    hideAllDrawings()
+                else
+                    local headY = head2D.Y
+                    local footY = boxPos.Y
+                    local boxHeight = math.abs(headY - footY) * 1.5
+                    local boxWidth = boxHeight / 2.5
+                    local boxY = (headY + footY) / 2
+                    local boxX = boxPos.X
+                    local isVisible = true
+                    if WALL_CHECK_ENABLED then
+                        local direction = hrpPos - Camera.CFrame.Position
+                        local ray = Ray.new(Camera.CFrame.Position, direction)
+                        local hit = Workspace:FindPartOnRayWithIgnoreList(ray, { LocalPlayer.Character, char })
+                        if hit ~= nil and not hit:IsDescendantOf(char) then isVisible = false end
+                    end
+                    local color = isVisible and VISIBLE_COLOR or BOX_COLOR
+
+                    if BOX_ESP_ENABLED and objs.box then
+                        objs.box.Visible = true
+                        objs.box.Position = Vector2.new(boxX, boxY)
+                        objs.box.Size = Vector2.new(boxWidth, boxHeight)
+                        objs.box.Color = color
+                    else
+                        if objs.box then objs.box.Visible = false end
+                    end
+
+                    if TRACER_ESP_ENABLED and objs.tracer then
+                        objs.tracer.Visible = true
+                        objs.tracer.From = bottomCenter
+                        objs.tracer.To = boxPos
+                        objs.tracer.Color = color
+                    else
+                        if objs.tracer then objs.tracer.Visible = false end
+                    end
+
+                    if NAME_ESP_ENABLED and objs.name then
+                        objs.name.Visible = true
+                        objs.name.Position = Vector2.new(boxX, boxY - boxHeight/2 - 12)
+                        objs.name.Text = tostring(player.DisplayName or player.Name)
+                        objs.name.Color = color
+                    else
+                        if objs.name then objs.name.Visible = false end
+                    end
+
+                    local currentYOffset = boxY + boxHeight/2 + 6
+
+                    if HEALTH_ESP_ENABLED and objs.health then
+                        objs.health.Visible = true
+                        local health = math.floor(humanoid.Health)
+                        objs.health.Text = string.format("HP: %d", health)
+                        objs.health.Color = Color3.fromHSV(math.min(health/100,1) * 0.35, 1, 1)
+                        objs.health.Position = Vector2.new(boxX, currentYOffset)
+                        currentYOffset = currentYOffset + 18
+                    else
+                        if objs.health then objs.health.Visible = false end
+                    end
+
+                    if DISTANCE_ESP_ENABLED and objs.distance then
+                        objs.distance.Visible = true
+                        local dist = math.floor(dist3D)
+                        objs.distance.Text = string.format("%d studs", dist)
+                        objs.distance.Color = color
+                        objs.distance.Position = Vector2.new(boxX, currentYOffset)
+                        currentYOffset = currentYOffset + 18
+                    else
+                        if objs.distance then objs.distance.Visible = false end
+                    end
+
+                    if SKELETON_ESP_ENABLED and objs.skeleton then
+                        local function worldToScreen(part)
+                            if not part or not part.Position then return nil end
+                            local pos, onScreen = Camera:WorldToViewportPoint(part.Position)
+                            return onScreen and Vector2.new(pos.X, pos.Y) or nil
+                        end
+                        for _, bonePair in ipairs(SKELETON_BONES) do
+                            local line = objs.skeleton[bonePair[1]..bonePair[2]]
+                            local part1 = char:FindFirstChild(bonePair[1], true)
+                            local part2 = char:FindFirstChild(bonePair[2], true)
+                            local pos1 = worldToScreen(part1)
+                            local pos2 = worldToScreen(part2)
+                            if pos1 and pos2 then
+                                line.Visible = true
+                                line.From = pos1
+                                line.To = pos2
+                                line.Color = color
+                            else
+                                line.Visible = false
+                            end
+                        end
+                    else
+                        if objs.skeleton then
+                            for _, line in pairs(objs.skeleton) do line.Visible = false end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    -- ============================
+    -- Aimbot: dos modos EXCLUSIVOS
+    --  - "Camera": usa Camera.CFrame = Camera.CFrame:Lerp(lookAt, alpha) (comportamiento original)
+    --  - "Mouse": usa mousemoverel(dx * factor, dy * factor) (adaptado del otro script)
+    -- Ambas modalidades usan selección de objetivo, prediction, wallcheck y teamcheck integradas.
+    -- ============================
+    local holdPressed = isHoldPressed()
+    local activeBind = AIM_TOGGLE_STATE or holdPressed
+
+    local cameraAimActive = (AIM_ENABLED and activeBind and AIM_MODE == "Camera")
+    local mouseAimActive   = (AIM_ENABLED and activeBind and AIM_MODE == "Mouse")
+
+    if cameraAimActive then
+        local targetPlr = getClosestTarget()
+        if targetPlr and targetPlr.Character then
+            local targetPart = getTargetPartFromCharacter(targetPlr.Character)
+            if targetPart then
+                local aimPos = targetPart.Position
+                if PREDICTION_ENABLED then
+                    local ok, pred = pcall(predictTargetPosition, targetPlr, targetPart)
+                    if ok and pred then aimPos = pred else aimPos = targetPart.Position end
+                end
+                local currentCFrame = Camera.CFrame
+                local lookVector = (aimPos - currentCFrame.Position).unit
+                local targetCFrame = CFrame.lookAt(currentCFrame.Position, currentCFrame.Position + lookVector)
+                local alpha = aimLerpAlpha()
+                local newCFrame = currentCFrame:Lerp(targetCFrame, alpha)
+                -- SOLO cámara aquí
+                Camera.CFrame = newCFrame
+            end
+        end
+    end
+
+    if mouseAimActive then
+        local targetPlr = getClosestTarget()
+        if targetPlr and targetPlr.Character then
+            local targetPart = getTargetPartFromCharacter(targetPlr.Character)
+            if targetPart then
+                local aimWorldPos = targetPart.Position
+                if PREDICTION_ENABLED then
+                    local ok, pred = pcall(predictTargetPosition, targetPlr, targetPart)
+                    if ok and pred then aimWorldPos = pred else aimWorldPos = targetPart.Position end
+                end
+                local screenPos, onScreen = Camera:WorldToViewportPoint(aimWorldPos)
+                if onScreen then
+                    local dist3D = (Camera.CFrame.Position - aimWorldPos).Magnitude
+                    if dist3D <= MAX_DISTANCE then
+                        if WALL_CHECK_ENABLED then
+                            local dir = aimWorldPos - Camera.CFrame.Position
+                            local ray = Ray.new(Camera.CFrame.Position, dir)
+                            local hit = Workspace:FindPartOnRayWithIgnoreList(ray, { LocalPlayer.Character, targetPlr.Character })
+                            if hit ~= nil and not hit:IsDescendantOf(targetPlr.Character) then
+                                -- no visible -> skip
+                            else
+                                local delta = Vector2.new(screenPos.X, screenPos.Y) - screenCenter
+                                local mouseFactor = computeMouseSmoothFactor()
+                                local dx = delta.X * mouseFactor
+                                local dy = delta.Y * mouseFactor
+                                -- SOLO mouse movement aquí
+                                pcall(function() mousemoverel(dx, dy) end)
+                            end
+                        else
+                            local delta = Vector2.new(screenPos.X, screenPos.Y) - screenCenter
+                            local mouseFactor = computeMouseSmoothFactor()
+                            local dx = delta.X * mouseFactor
+                            local dy = delta.Y * mouseFactor
+                            pcall(function() mousemoverel(dx, dy) end)
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    if watermark then
+        local hue = (tick() * 0.12) % 1
+        local rgb = Color3.fromHSV(hue, 0.95, 1)
+        watermark.TextColor3 = rgb
+    end
+end)
+
+print("MemeSense (Rayfield) loaded (UI updated). Use RightControl to toggle the hub.")
